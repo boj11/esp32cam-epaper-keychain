@@ -1,0 +1,12 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*.bak
+.vscode/
+
+# Arduino build outputs
+build/
+*.bin
+*.elf
+*.map
