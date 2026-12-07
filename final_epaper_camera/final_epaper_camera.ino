@@ -1,28 +1,27 @@
 /*
  * ============================================================================
- * ESP32-CAM 六色電子紙照相機吊飾 — FINAL 終極零共用焊接版
+ * ESP32-CAM 六色電子紙照相機吊飾 — FINAL 黃金調色＋拖曳裁切＋零共用焊接版
  * ============================================================================
  * 硬體：AI-Thinker ESP32-CAM (OV2640) + Waveshare 1.54inch e-Paper Module (E)
+ *
+ * 【5 組場景模式（第 1 組保留原廠 V3.1，第 2~4 組實拍調校黃金參數，第 5 組 1-bit Atkinson 黑白）】
+ *   1. 原廠 V3.1 標準        ：原始 V3.1 色盤＋FS(0.50)，開機預設
+ *   2. 高光人像 (Atkinson)   ：白衣／高光多時最清爽（dith=0.55, contrast=1.05, sat=0.90, temp=-5, cleanHi=18）
+ *   3. 黃光人像 (Sierra Lite)：室內黃光自拍最自然（dith=0.65, contrast=1.07, bright=+8, sat=1.15, temp=-2, cleanHi=31）
+ *   4. 戶外強光 (Atkinson)   ：戶外強光／人較小時最立體（dith=0.45, contrast=1.07, bright=-27, sat=1.05, temp=-9, cleanHi=31）
+ *   5. 經典黑白 (Atkinson)   ：1-bit 完整灰階 Atkinson 抖動，細膩柔和不死黑！
  *
  * 【最終焊接腳位（背面朝自己、左上 RST 鍵、右邊天線）】
  *   上排 8 支：[留空(GND/R)] [按鈕2(U0T)] [按鈕1(U0R)] [空(VCC)] [按鈕共地(GND)] [空(IO0)] [空(IO16)] [電子紙VCC(3V3)]
  *   下排 8 支：[CLK(IO4)] [DC(IO2)] [RST(IO14)] [CS(IO15)] [DIN(IO13)] [PWR(IO12)] [電子紙GND+電源負極] [5V電源開關]
- *   ※ 電子紙 BUSY 線留空不接；上排左 1 (GND/R) 留空不接！
  *
- * 【雙按鈕操作】（拍照與刷新徹底分離，3 分鐘冷卻期也可無限連拍！）
+ * 【雙按鈕操作】（拍照與刷新徹底分離，3 分鐘冷卻期也可連拍不衝突！）
  *   按鈕 1 (U0R / GPIO3)：
- *     - 短按       ：📸 拍照 → 套目前濾鏡轉六色 → 存進相簿（不刷電子紙，冷卻期也能連拍！小紅燈閃 1 下確認）
- *     - 長按 1 秒  ：🔄 單純刷新／輪轉切換成相簿「下一張圖片」到電子紙（循環一圈，受 180 秒冷卻保護）
+ *     - 短按       ：📸 拍照 → 套目前場景模式轉六色 → 存進相簿（冷卻期也能連拍！小紅燈閃 1 下）
+ *     - 長按 1 秒  ：🔄 單純刷新／輪轉相簿「下一張圖片」到電子紙（受 180 秒冷卻保護）
  *   按鈕 2 (U0T / GPIO1)：
- *     - 短按       ：🎨 切換濾鏡（1標準 / 2鮮豔 / 3暖色復古 / 4黑白，小紅燈閃 1~4 下提示）
+ *     - 短按       ：🎨 切換 5 組場景模式（小紅燈閃 1~5 下提示）
  *     - 長按 1.5 秒：📶 開／關 Wi-Fi 網站（EPaper_Cam / 12345678 / http://192.168.4.1）
- *
- * 【背面小紅燈狀態】
- *   - 常亮     ：就緒可拍（Wi-Fi 關閉）
- *   - 節奏雙閃 ：就緒可拍（Wi-Fi 開啟中）
- *   - 極快閃   ：拍照／處理／電子紙刷新中（約 32 秒，期間勿斷電）
- *   - 慢閃     ：180 秒冷卻保護中
- *   - 三連閃   ：初始化錯誤（PSRAM / LittleFS / 鏡頭）
  *
  * 【Arduino IDE 燒錄設定】
  *   Board            : AI Thinker ESP32-CAM
@@ -42,51 +41,19 @@
 #include "esp_camera.h"
 #include "img_converters.h"
 #include "EPD_1in54e.h"
+#include "image_engine.h"
 
 // ============================================================
-// 1. 使用者可調參數（日後調色／方向只要改這裡！）
+// 1. 使用者可調參數
 // ============================================================
 constexpr uint32_t REFRESH_INTERVAL_MS = 180000UL; // 原廠規範：刷新間隔至少 180 秒
-constexpr float    DITHER_STRENGTH     = 0.50f;    // Floyd-Steinberg 抖色強度 (0.0 ~ 1.0)
-constexpr bool     ROTATE_CAMERA_180   = false;    // 若相機拍出來上下顛倒改 true（硬體旋轉，原圖與六色同步轉）
-constexpr bool     ROTATE_PANEL_180    = false;    // 若電子紙實體裝反上下顛倒改 true（不影響手機預覽）
+constexpr bool     ROTATE_CAMERA_180   = false;    // 若相機拍出來上下顛倒改 true
+constexpr bool     ROTATE_PANEL_180    = false;    // 若電子紙實體裝反改 true
 constexpr bool     BOOT_WIFI_ON        = false;    // false = 開機預設關閉 Wi-Fi（長按按鈕 2 開啟）
 constexpr size_t   FS_RESERVE_BYTES    = 96 * 1024;
 
 const char* AP_SSID = "EPaper_Cam";
 const char* AP_PASS = "12345678";
-
-// 4 組內建濾鏡（日後可針對實拍效果微調數值）
-struct FilterConfig {
-  const char* name;
-  float contrast;    // 對比度 (1.0 = 原始)
-  float saturation;  // 飽和度 (1.0 = 原始, >1.0 更鮮豔)
-  float warmShift;   // 暖色偏移 (>0 偏暖黃紅, <0 偏冷藍)
-  bool  monoOnly;    // true = 純黑白兩色
-};
-
-static const FilterConfig FILTERS[4] = {
-  { "1.標準自然", 1.05f, 1.05f,  0.0f, false },
-  { "2.鮮豔漫畫", 1.20f, 1.35f,  0.0f, false },
-  { "3.暖色復古", 1.10f, 1.10f, 18.0f, false },
-  { "4.經典黑白", 1.15f, 0.00f,  0.0f, true  }
-};
-constexpr int FILTER_COUNT = 4;
-
-// Spectra 6 面板六色參考 RGB
-struct PaletteColor {
-  uint8_t code;
-  uint8_t r, g, b;
-};
-
-static const PaletteColor PALETTE[6] = {
-  { EPD_1IN54E_BLACK,   15,  15,  15 }, // 0x0 黑
-  { EPD_1IN54E_WHITE,  245, 245, 240 }, // 0x1 白
-  { EPD_1IN54E_YELLOW, 225, 190,  35 }, // 0x2 黃
-  { EPD_1IN54E_RED,    175,  35,  30 }, // 0x3 紅
-  { EPD_1IN54E_BLUE,    35,  65, 150 }, // 0x5 藍
-  { EPD_1IN54E_GREEN,   45, 120,  55 }  // 0x6 綠
-};
 
 // ============================================================
 // 2. 硬體腳位定義 (AI-Thinker ESP32-CAM)
@@ -109,15 +76,15 @@ static const PaletteColor PALETTE[6] = {
 #define PCLK_GPIO_NUM     22
 
 #define LED_RED_PIN       33 // 背面小紅燈（低電位點亮）
-#define BTN1_PIN          3  // 上排左 3 (U0R)：按鈕 1（短按拍照 / 長按輪轉下一張）
-#define BTN2_PIN          1  // 上排左 2 (U0T)：按鈕 2（短按切濾鏡 / 長按開關 Wi-Fi）
+#define BTN1_PIN          3  // 上排左 3 (U0R)：按鈕 1（短按連拍存相簿 / 長按刷新下一張）
+#define BTN2_PIN          1  // 上排左 2 (U0T)：按鈕 2（短按切場景模式 / 長按開關 Wi-Fi）
 
 constexpr uint32_t BTN_DEBOUNCE_MS = 40;
 constexpr uint32_t BTN1_LONG_MS    = 1000;
 constexpr uint32_t BTN2_LONG_MS    = 1500;
 
 // ============================================================
-// 3. 全域狀態與緩衝區（雙緩衝確保背景刷新與網頁上傳零衝突）
+// 3. 全域狀態與 PSRAM 緩衝區
 // ============================================================
 enum CamState {
   STATE_READY = 0,
@@ -132,23 +99,29 @@ volatile CamState g_state = STATE_READY;
 volatile bool     g_epdActive = false;
 volatile uint32_t g_cooldownUntilMs = 0;
 
-int       g_filterIdx = 0;
+int  g_modeIdx = 0; // 0..4（預設 1.原廠V3.1標準）
+int  g_camWb   = 0; // OV2640 硬體白平衡: 0=自動, 1=晴天, 2=陰天, 3=白燈, 4=黃燈
+int  g_camAe   = 0; // OV2640 硬體曝光補償: -2 .. +2
+
 bool      g_wifiOn = false;
 bool      g_serverInited = false;
 WebServer server(80);
 
-uint8_t* g_e6Buf    = nullptr; // 永遠存正向 240x240 (28,800B, PSRAM)，供網頁預覽與存檔
-uint8_t* g_epdTxBuf = nullptr; // 專供背景刷新使用 (28,800B, PSRAM)，自動套用 ROTATE_PANEL_180
+uint8_t* g_e6Buf    = nullptr; // 28,800B (PSRAM) 正向預覽／存檔
+uint8_t* g_epdTxBuf = nullptr; // 28,800B (PSRAM) 背景刷新專用（零衝突）
+uint8_t* g_upTmpBuf = nullptr; // 28,800B (PSRAM) 串流上傳暫存
+size_t   g_upOff    = 0;
+bool     g_upOk     = false;
 bool     g_hasE6    = false;
 uint32_t g_photoSeq = 0;
 
 std::vector<uint32_t> g_photoIds;
-uint32_t g_displayedPhotoId = 0; // 目前顯示在電子紙上的照片 ID（0 = 尚未刷新）
-int g_currentAlbumIdx = -1;
+uint32_t g_displayedPhotoId = 0;
+int      g_currentAlbumIdx  = -1;
 
 int      g_ledBlinkRemain = 0;
 uint32_t g_ledBlinkNextMs = 0;
-bool     g_ledBlinkOn = false;
+bool     g_ledBlinkOn     = false;
 
 // ============================================================
 // 4. LED 與狀態輔助
@@ -185,7 +158,7 @@ void updateStatusLed() {
       digitalWrite(LED_RED_PIN, g_ledBlinkOn ? LOW : HIGH);
       g_ledBlinkOn = !g_ledBlinkOn;
       g_ledBlinkRemain--;
-      g_ledBlinkNextMs = now + 110;
+      g_ledBlinkNextMs = now + 100;
     }
     return;
   }
@@ -324,130 +297,13 @@ bool loadAlbumPhotoToE6(uint32_t id) {
 }
 
 // ============================================================
-// 6. 六色轉換演算法（640x480 RGB565 → 正向 240x240 六色抖色）
-// ============================================================
-static inline uint8_t clampByte(float v) {
-  if (v < 0.0f) return 0;
-  if (v > 255.0f) return 255;
-  return (uint8_t)(v + 0.5f);
-}
-
-static int findNearestPalette(float r, float g, float b, bool monoOnly) {
-  int count = monoOnly ? 2 : 6;
-  int bestIdx = 0;
-  float bestDist = 1e18f;
-  for (int i = 0; i < count; i++) {
-    float dr = r - PALETTE[i].r;
-    float dg = g - PALETTE[i].g;
-    float db = b - PALETTE[i].b;
-    float dist = 2.0f * dr * dr + 4.0f * dg * dg + 3.0f * db * db;
-    if (dist < bestDist) {
-      bestDist = dist;
-      bestIdx = i;
-    }
-  }
-  return bestIdx;
-}
-
-bool convertRgb565ToE6(const uint8_t* rgb565Buf, int srcW, int srcH, uint8_t* outPacked, const FilterConfig& flt) {
-  if (srcW < 480 || srcH < 480) return false;
-
-  const int W = 240;
-  const int H = 240;
-  float* work = (float*)ps_malloc(W * H * 3 * sizeof(float));
-  if (!work) return false;
-
-  int xOff = (srcW - 480) / 2;
-  int yOff = (srcH - 480) / 2;
-
-  for (int y = 0; y < H; y++) {
-    for (int x = 0; x < W; x++) {
-      float sumR = 0, sumG = 0, sumB = 0;
-      for (int dy = 0; dy < 2; dy++) {
-        int sy = yOff + y * 2 + dy;
-        for (int dx = 0; dx < 2; dx++) {
-          int sx = xOff + x * 2 + dx;
-          size_t idx = ((size_t)sy * srcW + sx) * 2;
-          uint16_t px = ((uint16_t)rgb565Buf[idx] << 8) | rgb565Buf[idx + 1];
-          sumR += ((px >> 11) & 0x1F) * (255.0f / 31.0f);
-          sumG += ((px >> 5)  & 0x3F) * (255.0f / 63.0f);
-          sumB += (px & 0x1F)         * (255.0f / 31.0f);
-        }
-      }
-      float r = sumR * 0.25f;
-      float g = sumG * 0.25f;
-      float b = sumB * 0.25f;
-
-      float gray = 0.299f * r + 0.587f * g + 0.114f * b;
-      if (flt.monoOnly) {
-        r = g = b = gray;
-      } else {
-        r = gray + (r - gray) * flt.saturation;
-        g = gray + (g - gray) * flt.saturation;
-        b = gray + (b - gray) * flt.saturation;
-        r += flt.warmShift;
-        g += flt.warmShift * 0.35f;
-        b -= flt.warmShift * 0.65f;
-      }
-
-      r = (r - 128.0f) * flt.contrast + 128.0f;
-      g = (g - 128.0f) * flt.contrast + 128.0f;
-      b = (b - 128.0f) * flt.contrast + 128.0f;
-
-      size_t wi = ((size_t)y * W + x) * 3;
-      work[wi + 0] = clampByte(r);
-      work[wi + 1] = clampByte(g);
-      work[wi + 2] = clampByte(b);
-    }
-  }
-
-  memset(outPacked, 0, EPD_1IN54E_FRAME_BYTES);
-  for (int y = 0; y < H; y++) {
-    for (int x = 0; x < W; x++) {
-      size_t wi = ((size_t)y * W + x) * 3;
-      float oldR = work[wi + 0];
-      float oldG = work[wi + 1];
-      float oldB = work[wi + 2];
-
-      int pi = findNearestPalette(oldR, oldG, oldB, flt.monoOnly);
-      uint8_t code = PALETTE[pi].code;
-
-      size_t byteIdx = (size_t)y * (W / 2) + (x / 2);
-      if ((x & 1) == 0) outPacked[byteIdx] |= (code << 4);
-      else              outPacked[byteIdx] |= (code & 0x0F);
-
-      float errR = (oldR - PALETTE[pi].r) * DITHER_STRENGTH;
-      float errG = (oldG - PALETTE[pi].g) * DITHER_STRENGTH;
-      float errB = (oldB - PALETTE[pi].b) * DITHER_STRENGTH;
-
-      auto addErr = [&](int nx, int ny, float factor) {
-        if (nx < 0 || nx >= W || ny < 0 || ny >= H) return;
-        size_t ni = ((size_t)ny * W + nx) * 3;
-        work[ni + 0] = clampByte(work[ni + 0] + errR * factor);
-        work[ni + 1] = clampByte(work[ni + 1] + errG * factor);
-        work[ni + 2] = clampByte(work[ni + 2] + errB * factor);
-      };
-
-      addErr(x + 1, y,     7.0f / 16.0f);
-      addErr(x - 1, y + 1, 3.0f / 16.0f);
-      addErr(x,     y + 1, 5.0f / 16.0f);
-      addErr(x + 1, y + 1, 1.0f / 16.0f);
-    }
-  }
-
-  free(work);
-  return true;
-}
-
-// ============================================================
-// 7. 電子紙背景刷新（獨立雙緩衝 + 自動處理 ROTATE_PANEL_180）
+// 6. 電子紙背景刷新（獨立雙緩衝 + 自動處理 ROTATE_PANEL_180）
 // ============================================================
 void preparePanelTxBuffer(const uint8_t* srcUpright, uint8_t* dstTx) {
   if (!ROTATE_PANEL_180) {
     memcpy(dstTx, srcUpright, EPD_1IN54E_FRAME_BYTES);
     return;
   }
-  // 旋轉 180°：位元組順序反轉且每 byte 高低 4-bit 互換
   for (size_t i = 0; i < EPD_1IN54E_FRAME_BYTES; i++) {
     uint8_t b = srcUpright[EPD_1IN54E_FRAME_BYTES - 1 - i];
     dstTx[i] = (uint8_t)(((b & 0x0F) << 4) | ((b >> 4) & 0x0F));
@@ -487,10 +343,21 @@ bool startEpdRefresh() {
 }
 
 // ============================================================
-// 8. 拍照存相簿（冷卻期也可連拍不衝突） & 長按輪轉刷新下一張
+// 7. OV2640 硬體白平衡／曝光 ＋ 拍照存相簿（冷卻期也可連拍！）
 // ============================================================
+void applyCameraSensorSettings() {
+  sensor_t* s = esp_camera_sensor_get();
+  if (!s) return;
+  s->set_whitebal(s, 1);
+  s->set_awb_gain(s, 1);
+  s->set_wb_mode(s, g_camWb);       // 0=自動, 1=晴天, 2=陰天, 3=白燈, 4=室內黃燈
+  s->set_exposure_ctrl(s, 1);
+  s->set_aec2(s, 1);
+  s->set_ae_level(s, g_camAe);      // -2 .. +2
+  s->set_gain_ctrl(s, 1);
+}
+
 bool capturePhotoToAlbum(bool saveToAlbum) {
-  // 僅在「目前正在拍/處理」或「電子紙背景刷新中(32秒)」才擋，180 秒冷卻期完全允許連拍！
   if (g_epdActive || g_state == STATE_REFRESHING || g_state == STATE_CAPTURE || g_state == STATE_PROCESSING) {
     return false;
   }
@@ -520,7 +387,7 @@ bool capturePhotoToAlbum(bool saveToAlbum) {
     frame2jpg(fb, 75, &jpgBuf, &jpgLen);
   }
 
-  bool ok = convertRgb565ToE6(fb->buf, fb->width, fb->height, g_e6Buf, FILTERS[g_filterIdx]);
+  bool ok = convertRgb565WithPreset(fb->buf, fb->width, fb->height, g_e6Buf, g_modeIdx);
   esp_camera_fb_return(fb);
 
   if (!ok) {
@@ -535,9 +402,9 @@ bool capturePhotoToAlbum(bool saveToAlbum) {
   if (saveToAlbum) {
     uint32_t savedId = savePhotoToAlbum(g_e6Buf, jpgBuf, jpgLen);
     if (jpgBuf) free(jpgBuf);
-    g_state = prevState; // 完美保留原本的 READY 或 COOLDOWN 狀態，不干擾冷卻計時！
+    g_state = prevState; // 完美維持 READY 或 COOLDOWN，絕不打斷冷卻計時
     if (savedId > 0) {
-      triggerLedFeedback(1); // 小紅燈閃 1 下代表快門存檔成功！
+      triggerLedFeedback(1); // 小紅燈閃 1 下確認存檔
       return true;
     }
     return false;
@@ -562,32 +429,43 @@ bool switchToNextAlbumPhoto() {
 }
 
 // ============================================================
-// 9. 手機網頁（長按按鈕 2 開啟／關閉）
+// 8. 手機網頁（內建手指拖曳縮放裁切＋5 組場景模式即時預覽＋相簿）
 // ============================================================
 const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <!DOCTYPE html>
 <html lang="zh-TW">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>六色電子紙吊飾相簿</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>六色電子紙吊飾控制台</title>
 <style>
-  body { font-family: system-ui, sans-serif; background: #12151a; color: #eef2f6; margin: 0; padding: 14px; text-align: center; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; background: #101318; color: #eef2f6; margin: 0; padding: 12px; text-align: center; }
   h2 { margin: 4px 0 10px; font-size: 19px; }
-  .card { background: #1d222b; border-radius: 14px; padding: 14px; margin: 12px auto; max-width: 460px; }
-  .badge { display: inline-block; padding: 5px 12px; border-radius: 999px; font-weight: bold; font-size: 13px; background: #2b3545; }
-  .btn { width: 100%; padding: 12px; margin: 5px 0; border: none; border-radius: 10px; font-size: 15px; font-weight: bold; cursor: pointer; }
-  .btn-sm { padding: 7px 10px; font-size: 13px; width: auto; margin: 2px; border-radius: 8px; }
+  .card { background: #1a2029; border-radius: 14px; padding: 13px; margin: 10px auto; max-width: 470px; }
+  .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-weight: bold; font-size: 12px; background: #2b3545; margin: 2px; }
+  .btn { width: 100%; padding: 11px; margin: 4px 0; border: none; border-radius: 10px; font-size: 14px; font-weight: bold; cursor: pointer; }
+  .btn-sm { padding: 7px 10px; font-size: 12px; width: auto; margin: 2px; border-radius: 8px; }
   .btn-green { background: #22c55e; color: #052e16; }
   .btn-blue  { background: #3b82f6; color: #fff; }
   .btn-amber { background: #f59e0b; color: #1c1200; }
   .btn-red   { background: #ef4444; color: #fff; }
   .btn-gray  { background: #334155; color: #e2e8f0; }
-  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
-  .row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
-  .hint { font-size: 12px; color: #94a3b8; margin-top: 6px; }
-  canvas.prev { width: 180px; height: 180px; border-radius: 8px; border: 1px solid #334155; background: #0a0c10; }
-  .album-item { display: flex; align-items: center; gap: 10px; background: #141820; border-radius: 10px; padding: 8px; margin: 8px 0; text-align: left; }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .row { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
+  .mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 8px 0; }
+  .mbtn { padding: 9px 6px; border: 2px solid #2d3748; border-radius: 9px; background: #131820; color: #cbd5e1; font-size: 12px; font-weight: bold; cursor: pointer; }
+  .mbtn.active { border-color: #22c55e; background: #143322; color: #fff; }
+  .ctrl { text-align: left; font-size: 12px; margin: 6px 0; color: #cbd5e1; }
+  .ctrl-head { display: flex; justify-content: space-between; }
+  input[type=range] { width: 100%; accent-color: #3b82f6; }
+  select { background: #242c38; color: #fff; border: 1px solid #3f4b5e; border-radius: 6px; padding: 5px 8px; font-size: 12px; }
+  .hint { font-size: 12px; color: #94a3b8; margin-top: 5px; }
+  .crop-pair { display: flex; gap: 8px; justify-content: center; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+  .crop-box { width: 196px; height: 196px; border: 2px solid #22c55e; border-radius: 8px; overflow: hidden; touch-action: none; background: #fff; position: relative; }
+  .crop-box canvas, canvas.prev { width: 196px; height: 196px; display: block; border-radius: 6px; background: #0a0c10; }
+  canvas.prev { border: 1px solid #334155; image-rendering: pixelated; margin: 0 auto; }
+  .album-item { display: flex; align-items: center; gap: 10px; background: #131820; border-radius: 10px; padding: 8px; margin: 8px 0; text-align: left; }
   .album-item img, .album-item canvas { width: 72px; height: 72px; border-radius: 6px; object-fit: cover; background: #000; flex-shrink: 0; }
   .album-info { flex: 1; font-size: 13px; }
 </style>
@@ -595,37 +473,99 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 <body>
   <h2>📷 六色電子紙吊飾控制台</h2>
 
+  <!-- 相機控制與場景模式 -->
   <div class="card">
-    <div>狀態：<span id="st" class="badge">...</span>　濾鏡：<span id="flt" class="badge">...</span></div>
+    <div>
+      <span id="st" class="badge">...</span>
+      <span id="flt" class="badge">...</span>
+    </div>
     <div id="cd" class="hint"></div>
     <div id="fsInfo" class="hint"></div>
-    <hr style="border:0;border-top:1px solid #2d3542;margin:10px 0">
+
+    <div class="mode-grid" id="camModes"></div>
+
+    <div class="row" style="justify-content:space-between;background:#131820;padding:8px 10px;border-radius:10px;margin:6px 0;font-size:12px">
+      <label>鏡頭白平衡
+        <select id="camWb" onchange="setCamHw()">
+          <option value="0">自動</option>
+          <option value="4">室內黃燈</option>
+          <option value="3">白光辦公室</option>
+          <option value="1">戶外晴天</option>
+          <option value="2">陰天</option>
+        </select>
+      </label>
+      <label>鏡頭曝光
+        <select id="camAe" onchange="setCamHw()">
+          <option value="-2">-2 (暗)</option>
+          <option value="-1">-1</option>
+          <option value="0" selected>0 (標準)</option>
+          <option value="1">+1</option>
+          <option value="2">+2 (亮)</option>
+        </select>
+      </label>
+    </div>
+
     <div class="row">
       <button id="bPrev" class="btn btn-blue" style="flex:1" onclick="post('/preview_snap')">👁️ 只拍預覽</button>
-      <button id="bFlt"  class="btn btn-gray" style="flex:1" onclick="post('/next_filter')">🎨 換濾鏡</button>
+      <button id="bCap"  class="btn btn-green" style="flex:1" onclick="post('/capture')">📸 連拍存相簿</button>
     </div>
-    <button id="bCap" class="btn btn-green" onclick="post('/capture')">📸 拍照存相簿（冷卻期也可連拍！）</button>
     <div class="row">
-      <button id="bNext"  class="btn btn-amber" style="flex:1" onclick="post('/next_photo')">🔄 刷新下一張到電子紙</button>
+      <button id="bNext"  class="btn btn-amber" style="flex:1" onclick="post('/next_photo')">🔄 刷新下一張</button>
       <button id="bWhite" class="btn btn-gray"  style="flex:1" onclick="post('/clear_white')">⬜ 刷全白</button>
     </div>
-  </div>
 
-  <div class="card">
-    <div style="font-weight:bold;margin-bottom:6px">🖼️ 傳照片到吊飾（自動轉 240×240 六色）</div>
-    <input type="file" id="fileIn" accept="image/*" style="width:100%;margin:6px 0">
-    <div class="row">
-      <button id="bUpSave" class="btn btn-blue" style="flex:1" onclick="uploadPhone(false)">💾 只存進相簿</button>
-      <button id="bUpRef"  class="btn btn-amber" style="flex:1" onclick="uploadPhone(true)">⬆️ 存入並刷新</button>
+    <div style="margin-top:8px">
+      <div class="hint" style="margin-bottom:4px">相機最近預覽</div>
+      <canvas id="camCanvas" class="prev" width="240" height="240"></canvas>
     </div>
-    <div class="hint">「只存進相簿」不受 3 分鐘冷卻限制，可一次傳多張給按鈕輪播！</div>
   </div>
 
+  <!-- 手機傳圖：手指拖曳裁切 + 秒出即時預覽 -->
   <div class="card">
-    <div style="font-weight:bold;margin-bottom:6px">目前預覽 (六色模擬)</div>
-    <canvas id="mainCanvas" class="prev" width="240" height="240"></canvas>
+    <div style="font-weight:bold;margin-bottom:6px">🖼️ 手機傳圖（手指拖曳對齊主角＋即時預覽！）</div>
+    <input type="file" id="fileIn" accept="image/*" style="width:100%;margin:6px 0">
+
+    <div id="cropEditor" style="display:none">
+      <div class="crop-pair">
+        <div>
+          <div class="hint" style="margin-bottom:3px">👆 拖曳調整位置</div>
+          <div class="crop-box" id="cropBox"><canvas id="cropCv" width="240" height="240"></canvas></div>
+        </div>
+        <div>
+          <div class="hint" style="margin-bottom:3px">✨ 即時六色預覽</div>
+          <canvas id="upPrevCv" class="prev" width="240" height="240"></canvas>
+        </div>
+      </div>
+
+      <div class="ctrl">
+        <div class="ctrl-head"><span>縮放倍率</span><span id="vZ">1.00x</span></div>
+        <input type="range" id="rZoom" min="0.5" max="3.0" step="0.02" value="1.0" oninput="onCropChange()">
+      </div>
+      <div class="row" style="margin-bottom:6px">
+        <button class="btn btn-sm btn-gray" onclick="resetCrop(false)">置中填滿</button>
+        <button class="btn btn-sm btn-gray" onclick="resetCrop(true)">完整留白邊</button>
+      </div>
+
+      <div class="mode-grid" id="upModes"></div>
+
+      <div class="ctrl">
+        <div class="ctrl-head"><span>微調亮度（依照片明暗微調）</span><span id="vBr">0</span></div>
+        <input type="range" id="rBr" min="-35" max="35" step="1" value="0" oninput="renderUpPreview()">
+      </div>
+      <div class="ctrl">
+        <div class="ctrl-head"><span>微調色溫（負值去黃）</span><span id="vTp">0</span></div>
+        <input type="range" id="rTp" min="-25" max="25" step="1" value="0" oninput="renderUpPreview()">
+      </div>
+
+      <div class="row" style="margin-top:8px">
+        <button id="bUpSave" class="btn btn-blue" style="flex:1" onclick="sendPacked(false)">💾 存進相簿 (0.1秒)</button>
+        <button id="bUpRef"  class="btn btn-amber" style="flex:1" onclick="sendPacked(true)">⬆️ 存入並刷新螢幕</button>
+      </div>
+    </div>
+    <div class="hint">選完照片後，用手指在左框拖曳對齊位置、在右框秒看成品再上傳！</div>
   </div>
 
+  <!-- 吊飾相簿 -->
   <div class="card">
     <div style="display:flex;justify-content:space-between;align-items:center">
       <b>📁 吊飾相簿（收照片 / 刪照片）</b>
@@ -635,6 +575,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   </div>
 
 <script>
+// 與 ESP32 image_engine.h 100% 同步的 V3.1 黃金參數與色盤
 const PAL = [
   {c:0, r:15,  g:15,  b:15},
   {c:1, r:245, g:245, b:240},
@@ -644,8 +585,63 @@ const PAL = [
   {c:6, r:45,  g:120, b:55}
 ];
 const CODE2RGB = {0:[15,15,15], 1:[245,245,240], 2:[225,190,35], 3:[175,35,30], 5:[35,65,150], 6:[45,120,55]};
-let lastSeq = -1;
-let lastAlbumSig = "";
+const PRESETS = [
+  { name:"1.原廠V3.1標準",       k:"v31",    dith:0.50, contrast:1.05, bright:0,   sat:1.00, temp:0,  shp:0, cleanHi:0,  mono:false },
+  { name:"2.高光人像(Atkinson)", k:"atk",    dith:0.55, contrast:1.05, bright:0,   sat:0.90, temp:-5, shp:1, cleanHi:18, mono:false },
+  { name:"3.黃光人像(Sierra)",   k:"sierra", dith:0.65, contrast:1.07, bright:8,   sat:1.15, temp:-2, shp:1, cleanHi:31, mono:false },
+  { name:"4.戶外強光(Atkinson)", k:"atk",    dith:0.45, contrast:1.07, bright:-27, sat:1.05, temp:-9, shp:1, cleanHi:31, mono:false },
+  { name:"5.經典黑白(Atkinson)", k:"atk",    dith:0.75, contrast:1.06, bright:5,   sat:1.00, temp:0,  shp:1, cleanHi:0,  mono:true  }
+];
+const clamp255 = v => v < 0 ? 0 : (v > 255 ? 255 : v);
+
+let camModeIdx = 0, upModeIdx = 0;
+let lastSeq = -1, lastAlbumSig = "", hwSynced = false;
+
+// 手機裁切狀態
+let upImg = null, cX = 0, cY = 0, cZoom = 1.0, cFit = false;
+let upPacked = null;
+let dragOn = false, dSX = 0, dSY = 0, dOX = 0, dOY = 0, pinchDist0 = 0, pinchZoom0 = 1;
+
+function buildModeGrids() {
+  const cg = document.getElementById('camModes');
+  const ug = document.getElementById('upModes');
+  cg.innerHTML = ''; ug.innerHTML = '';
+  PRESETS.forEach((p, i) => {
+    const b1 = document.createElement('button');
+    b1.className = 'mbtn' + (i === camModeIdx ? ' active' : '');
+    if (i === PRESETS.length - 1 && PRESETS.length % 2 === 1) b1.style.gridColumn = 'span 2';
+    b1.textContent = p.name; b1.id = 'cm_' + i;
+    b1.onclick = () => post('/set_mode?m=' + i);
+    cg.appendChild(b1);
+
+    const b2 = document.createElement('button');
+    b2.className = 'mbtn' + (i === upModeIdx ? ' active' : '');
+    if (i === PRESETS.length - 1 && PRESETS.length % 2 === 1) b2.style.gridColumn = 'span 2';
+    b2.textContent = p.name; b2.id = 'um_' + i;
+    b2.onclick = () => {
+      upModeIdx = i;
+      updateUpModeUI();
+      document.getElementById('rBr').value = 0;
+      document.getElementById('rTp').value = 0;
+      renderUpPreview();
+    };
+    ug.appendChild(b2);
+  });
+}
+
+function updateCamModeUI(idx) {
+  camModeIdx = idx;
+  for (let i = 0; i < PRESETS.length; i++) {
+    const el = document.getElementById('cm_' + i);
+    if (el) el.className = 'mbtn' + (i === idx ? ' active' : '');
+  }
+}
+function updateUpModeUI() {
+  for (let i = 0; i < PRESETS.length; i++) {
+    const el = document.getElementById('um_' + i);
+    if (el) el.className = 'mbtn' + (i === upModeIdx ? ' active' : '');
+  }
+}
 
 function drawE6ToCanvas(buf, canvas) {
   const ctx = canvas.getContext('2d');
@@ -660,26 +656,180 @@ function drawE6ToCanvas(buf, canvas) {
   ctx.putImageData(img, 0, 0);
 }
 
+function drawCropBox() {
+  const ctx = document.getElementById('cropCv').getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, 240, 240);
+  if (!upImg) return;
+  const base = cFit ? Math.min(240 / upImg.width, 240 / upImg.height)
+                    : Math.max(240 / upImg.width, 240 / upImg.height);
+  const s = base * cZoom;
+  const dw = upImg.width * s, dh = upImg.height * s;
+  ctx.drawImage(upImg, (240 - dw) / 2 + cX, (240 - dh) / 2 + cY, dw, dh);
+}
+
+function onCropChange() {
+  cZoom = +document.getElementById('rZoom').value;
+  document.getElementById('vZ').textContent = cZoom.toFixed(2) + 'x';
+  drawCropBox();
+  renderUpPreview();
+}
+
+function resetCrop(fit) {
+  cFit = fit; cX = 0; cY = 0; cZoom = 1.0;
+  document.getElementById('rZoom').value = '1.0';
+  onCropChange();
+}
+
+// 在手機瀏覽器端以與 ESP32 完全一致的 V3.1 + Atkinson / Sierra Lite 秒算預覽與成品
+function renderUpPreview() {
+  if (!upImg) return;
+  const P = PRESETS[upModeIdx];
+  const brOff = +document.getElementById('rBr').value;
+  const tpOff = +document.getElementById('rTp').value;
+  document.getElementById('vBr').textContent = brOff;
+  document.getElementById('vTp').textContent = tpOff;
+
+  const raw = document.getElementById('cropCv').getContext('2d').getImageData(0, 0, 240, 240).data;
+  const w = new Float32Array(57600 * 3);
+  const totBr = P.bright + brOff, totTp = P.temp + tpOff;
+
+  for (let i = 0; i < 57600; i++) {
+    let r = raw[i*4]   + totBr + totTp;
+    let g = raw[i*4+1] + totBr + totTp * 0.25;
+    let b = raw[i*4+2] + totBr - totTp * 0.85;
+    if (P.mono) {
+      let luma = 0.299*r + 0.587*g + 0.114*b;
+      luma = (luma - 128) * P.contrast + 128;
+      r = g = b = luma;
+    } else {
+      const gray = 0.299*r + 0.587*g + 0.114*b;
+      r = gray + (r - gray) * P.sat;
+      g = gray + (g - gray) * P.sat;
+      b = gray + (b - gray) * P.sat;
+      r = (r - 128) * P.contrast + 128;
+      g = (g - 128) * P.contrast + 128;
+      b = (b - 128) * P.contrast + 128;
+      if (P.cleanHi > 0) {
+        const lum = 0.299*r + 0.587*g + 0.114*b;
+        const hiS = 255 - P.cleanHi * 2;
+        if (lum > hiS) {
+          const t = Math.min(1, (lum - hiS) / Math.max(1, P.cleanHi * 1.4));
+          r += (248 - r) * t; g += (248 - g) * t; b += (245 - b) * t;
+        }
+      }
+    }
+    w[i*3] = clamp255(r); w[i*3+1] = clamp255(g); w[i*3+2] = clamp255(b);
+  }
+
+  if (P.shp > 0) {
+    const cp = new Float32Array(w);
+    const k = P.shp === 1 ? (1/12) : (1/8);
+    for (let y = 1; y < 239; y++) {
+      for (let x = 1; x < 239; x++) {
+        const p = (y*240 + x)*3;
+        for (let c = 0; c < 3; c++) {
+          const ctr = cp[p+c];
+          const nb = cp[p-3+c] + cp[p+3+c] + cp[p-720+c] + cp[p+720+c];
+          w[p+c] = clamp255(ctr + (ctr*4 - nb) * k);
+        }
+      }
+    }
+  }
+
+  const out = new Uint8Array(28800);
+  const strength = P.k === 'atk' ? Math.min(1.0, P.dith * 1.35) : P.dith;
+  const addE = (nx, ny, er, eg, eb, f) => {
+    if (nx >= 0 && nx < 240 && ny < 240) {
+      const ni = (ny*240 + nx)*3;
+      w[ni] += er*f; w[ni+1] += eg*f; w[ni+2] += eb*f;
+    }
+  };
+
+  const serpentine = (P.k !== 'v31');
+  for (let y = 0; y < 240; y++) {
+    const l2r = !serpentine || ((y & 1) === 0), dir = l2r ? 1 : -1;
+    for (let x = l2r ? 0 : 239; x !== (l2r ? 240 : -1); x += dir) {
+      const p = (y*240 + x)*3;
+      const r = clamp255(w[p]), g = clamp255(w[p+1]), b = clamp255(w[p+2]);
+      let best = PAL[0], er = 0, eg = 0, eb = 0;
+      if (P.mono) {
+        best = (r >= 128) ? PAL[1] : PAL[0];
+        const target = (best === PAL[1]) ? 255 : 0;
+        er = eg = eb = (r - target) * strength;
+      } else {
+        let bd = 1e18;
+        for (const pc of PAL) {
+          const dr = r - pc.r, dg = g - pc.g, db = b - pc.b;
+          const d = 2*dr*dr + 4*dg*dg + 3*db*db;
+          if (d < bd) { bd = d; best = pc; }
+        }
+        er = (r - best.r) * strength; eg = (g - best.g) * strength; eb = (b - best.b) * strength;
+      }
+      const bi = y*120 + (x >> 1);
+      if ((x & 1) === 0) out[bi] |= (best.c << 4); else out[bi] |= best.c;
+      if (P.k === 'atk') {
+        const f = 1/8;
+        addE(x+dir, y, er,eg,eb, f); addE(x+2*dir, y, er,eg,eb, f);
+        addE(x-dir, y+1, er,eg,eb, f); addE(x, y+1, er,eg,eb, f); addE(x+dir, y+1, er,eg,eb, f);
+        addE(x, y+2, er,eg,eb, f);
+      } else if (P.k === 'sierra') {
+        addE(x+dir, y, er,eg,eb, 0.5); addE(x-dir, y+1, er,eg,eb, 0.25); addE(x, y+1, er,eg,eb, 0.25);
+      } else {
+        addE(x+dir, y, er,eg,eb, 7/16); addE(x-dir, y+1, er,eg,eb, 3/16);
+        addE(x, y+1, er,eg,eb, 5/16); addE(x+dir, y+1, er,eg,eb, 1/16);
+      }
+    }
+  }
+  upPacked = out;
+  drawE6ToCanvas(out, document.getElementById('upPrevCv'));
+}
+
+async function sendPacked(alsoRefresh) {
+  if (!upPacked) { alert('請先選一張圖片'); return; }
+  const fd = new FormData();
+  fd.append('e6', new Blob([upPacked], { type: 'application/octet-stream' }), 'img.bin');
+  const r = await fetch(`/upload_e6?refresh=${alsoRefresh ? 1 : 0}`, { method: 'POST', body: fd });
+  if (r.ok) alert(alsoRefresh ? '已存入相簿並開始刷新電子紙！' : '已存入相簿！');
+  else alert('失敗：' + await r.text());
+  lastAlbumSig = "";
+  pollStatus();
+}
+
+async function setCamHw() {
+  const wb = document.getElementById('camWb').value;
+  const ae = document.getElementById('camAe').value;
+  await fetch(`/set_cam?wb=${wb}&ae=${ae}`, { method: 'POST' });
+}
+
 async function pollStatus() {
   try {
     const j = await (await fetch('/status')).json();
     document.getElementById('st').textContent = j.state.toUpperCase();
-    document.getElementById('flt').textContent = j.filter;
-    document.getElementById('cd').textContent = j.cooldown > 0 ? (`冷卻倒數：${j.cooldown} 秒`) : (j.state === 'refreshing' ? '電子紙刷新中（約 32 秒），請勿斷電...' : '就緒');
-    document.getElementById('fsInfo').textContent = `相簿：${j.count} 張｜空間已用 ${(j.used/1024).toFixed(0)} / ${(j.total/1024).toFixed(0)} KB`;
+    document.getElementById('flt').textContent = j.modeName;
+    document.getElementById('cd').textContent = j.cooldown > 0
+      ? (`冷卻倒數：${j.cooldown} 秒（仍可連拍存相簿與手機傳圖）`)
+      : (j.state === 'refreshing' ? '電子紙刷新中（約 32 秒），請勿斷電...' : '就緒');
+    document.getElementById('fsInfo').textContent = `相簿：${j.count} 張｜Flash 已用 ${(j.used/1024).toFixed(0)} / ${(j.total/1024).toFixed(0)} KB`;
+    updateCamModeUI(j.modeIdx);
+    if (!hwSynced) {
+      hwSynced = true;
+      document.getElementById('camWb').value = String(j.wb);
+      document.getElementById('camAe').value = String(j.ae);
+    }
 
-    const canRef = (j.state === 'ready');
+    const canRef  = (j.state === 'ready');
     const canSnap = (j.state === 'ready' || j.state === 'cooldown');
-    document.getElementById('bCap').disabled = !canSnap;
-    document.getElementById('bPrev').disabled = !canSnap;
-    document.getElementById('bNext').disabled = !canRef;
+    document.getElementById('bCap').disabled   = !canSnap;
+    document.getElementById('bPrev').disabled  = !canSnap;
+    document.getElementById('bNext').disabled  = !canRef;
     document.getElementById('bWhite').disabled = !canRef;
-    document.getElementById('bUpRef').disabled = !canRef;
+    if (document.getElementById('bUpRef')) document.getElementById('bUpRef').disabled = !canRef;
 
     if (j.seq !== lastSeq && j.hasE6) {
       lastSeq = j.seq;
       const res = await fetch('/latest.bin?t=' + Date.now());
-      if (res.ok) drawE6ToCanvas(new Uint8Array(await res.arrayBuffer()), document.getElementById('mainCanvas'));
+      if (res.ok) drawE6ToCanvas(new Uint8Array(await res.arrayBuffer()), document.getElementById('camCanvas'));
     }
     if (j.albumSig !== lastAlbumSig) {
       lastAlbumSig = j.albumSig;
@@ -691,7 +841,7 @@ async function pollStatus() {
 async function loadAlbum() {
   const list = await (await fetch('/album')).json();
   const box = document.getElementById('albumList');
-  if (!list.length) { box.innerHTML = '<div class="hint">相簿還是空的，拍一張或上傳圖片吧！</div>'; return; }
+  if (!list.length) { box.innerHTML = '<div class="hint">相簿還是空的，拍一張或傳張美圖進來吧！</div>'; return; }
   box.innerHTML = '';
   for (const item of list.slice().reverse()) {
     const div = document.createElement('div');
@@ -725,54 +875,59 @@ async function post(url) { await fetch(url, { method: 'POST' }); pollStatus(); }
 async function delPhoto(id) {
   if (!confirm(`確定刪除照片 #${id}？`)) return;
   await fetch(`/delete?id=${id}`, { method: 'POST' });
-  lastAlbumSig = "";
-  pollStatus();
+  lastAlbumSig = ""; pollStatus();
 }
 async function clearAll() {
   if (!confirm('確定清空整本相簿？')) return;
   await fetch('/delete_all', { method: 'POST' });
-  lastAlbumSig = "";
-  pollStatus();
+  lastAlbumSig = ""; pollStatus();
 }
 
-async function uploadPhone(alsoRefresh) {
-  const f = document.getElementById('fileIn').files[0];
-  if (!f) { alert('請先選一張圖片'); return; }
-  const bmp = await createImageBitmap(f);
-  const c = document.createElement('canvas');
-  c.width = 240; c.height = 240;
-  const ctx = c.getContext('2d');
-  const s = Math.min(bmp.width, bmp.height);
-  ctx.drawImage(bmp, (bmp.width-s)/2, (bmp.height-s)/2, s, s, 0, 0, 240, 240);
-  const d = ctx.getImageData(0, 0, 240, 240).data;
-  const w = new Float32Array(240*240*3);
-  for (let i=0; i<240*240; i++) { w[i*3]=d[i*4]; w[i*3+1]=d[i*4+1]; w[i*3+2]=d[i*4+2]; }
-  const out = new Uint8Array(240*240/2);
-  for (let y=0; y<240; y++) {
-    for (let x=0; x<240; x++) {
-      const idx = (y*240+x)*3;
-      const r=w[idx], g=w[idx+1], b=w[idx+2];
-      let best=PAL[0], bd=1e18;
-      for (const p of PAL) {
-        const dr=r-p.r, dg=g-p.g, db=b-p.b;
-        const dist = 2*dr*dr + 4*dg*dg + 3*db*db;
-        if (dist < bd) { bd = dist; best = p; }
-      }
-      const bi = y*120 + (x>>1);
-      if ((x&1)===0) out[bi] |= (best.c<<4); else out[bi] |= best.c;
-      const er=(r-best.r)*0.5, eg=(g-best.g)*0.5, eb=(b-best.b)*0.5;
-      const add=(nx,ny,k)=>{ if(nx>=0&&nx<240&&ny>=0&&ny<240){ const ni=(ny*240+nx)*3; w[ni]+=er*k; w[ni+1]+=eg*k; w[ni+2]+=eb*k; }};
-      add(x+1,y,7/16); add(x-1,y+1,3/16); add(x,y+1,5/16); add(x+1,y+1,1/16);
-    }
+// 綁定手機觸控拖曳 + 雙指縮放 + 電腦滑鼠拖曳
+document.getElementById('fileIn').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  const img = new Image();
+  img.onload = () => {
+    upImg = img;
+    document.getElementById('cropEditor').style.display = 'block';
+    resetCrop(false);
+  };
+  img.src = URL.createObjectURL(f);
+};
+
+const cb = document.getElementById('cropBox');
+const scaleRatio = 240 / 196;
+cb.addEventListener('mousedown', e => { dragOn = true; dSX = e.clientX; dSY = e.clientY; dOX = cX; dOY = cY; });
+window.addEventListener('mousemove', e => { if (!dragOn) return; cX = dOX + (e.clientX - dSX) * scaleRatio; cY = dOY + (e.clientY - dSY) * scaleRatio; drawCropBox(); });
+window.addEventListener('mouseup', () => { if (dragOn) { dragOn = false; renderUpPreview(); } });
+
+cb.addEventListener('touchstart', e => {
+  e.preventDefault();
+  if (e.touches.length === 1) {
+    dragOn = true; dSX = e.touches[0].clientX; dSY = e.touches[0].clientY; dOX = cX; dOY = cY;
+  } else if (e.touches.length === 2) {
+    dragOn = false;
+    pinchDist0 = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    pinchZoom0 = cZoom;
   }
-  const url = alsoRefresh ? '/upload_e6?refresh=1' : '/upload_e6?refresh=0';
-  const r = await fetch(url, { method: 'POST', headers: {'Content-Type':'application/octet-stream'}, body: out });
-  if (r.ok) alert(alsoRefresh ? '已存入相簿並開始刷新電子紙！' : '已存入相簿！');
-  else alert('上傳失敗：' + await r.text());
-  lastAlbumSig = "";
-  pollStatus();
-}
+}, { passive: false });
+cb.addEventListener('touchmove', e => {
+  e.preventDefault();
+  if (e.touches.length === 1 && dragOn) {
+    cX = dOX + (e.touches[0].clientX - dSX) * scaleRatio;
+    cY = dOY + (e.touches[0].clientY - dSY) * scaleRatio;
+    drawCropBox();
+  } else if (e.touches.length === 2 && pinchDist0 > 0) {
+    const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+    cZoom = Math.max(0.5, Math.min(3.0, pinchZoom0 * (dist / pinchDist0)));
+    document.getElementById('rZoom').value = cZoom.toFixed(2);
+    document.getElementById('vZ').textContent = cZoom.toFixed(2) + 'x';
+    drawCropBox();
+  }
+}, { passive: false });
+cb.addEventListener('touchend', () => { dragOn = false; pinchDist0 = 0; renderUpPreview(); });
 
+buildModeGrids();
 setInterval(pollStatus, 1000);
 pollStatus();
 </script>
@@ -792,14 +947,33 @@ void registerWebRoutes() {
     String sig = String(g_photoIds.size()) + "_" + (g_photoIds.empty() ? "0" : String(g_photoIds.back())) + "_" + String(g_currentAlbumIdx);
     String json = "{\"state\":\"" + String(stateToStr(g_state)) +
                   "\",\"cooldown\":" + String(getCooldownRemainSec()) +
-                  ",\"filter\":\"" + String(FILTERS[g_filterIdx].name) +
-                  "\",\"hasE6\":" + String(g_hasE6 ? "true" : "false") +
+                  ",\"modeIdx\":" + String(g_modeIdx) +
+                  ",\"modeName\":\"" + String(PRESET_MODES[g_modeIdx].name) +
+                  "\",\"wb\":" + String(g_camWb) +
+                  ",\"ae\":" + String(g_camAe) +
+                  ",\"hasE6\":" + String(g_hasE6 ? "true" : "false") +
                   ",\"seq\":" + String(g_photoSeq) +
                   ",\"count\":" + String(g_photoIds.size()) +
                   ",\"used\":" + String(LittleFS.usedBytes()) +
                   ",\"total\":" + String(LittleFS.totalBytes()) +
                   ",\"albumSig\":\"" + sig + "\"}";
     server.send(200, "application/json", json);
+  });
+
+  server.on("/set_mode", HTTP_POST, []() {
+    int m = server.arg("m").toInt();
+    if (m >= 0 && m < IMG_MODE_COUNT) {
+      g_modeIdx = m;
+      triggerLedFeedback(g_modeIdx + 1);
+    }
+    server.send(200, "text/plain", PRESET_MODES[g_modeIdx].name);
+  });
+
+  server.on("/set_cam", HTTP_POST, []() {
+    if (server.hasArg("wb")) g_camWb = constrain(server.arg("wb").toInt(), 0, 4);
+    if (server.hasArg("ae")) g_camAe = constrain(server.arg("ae").toInt(), -2, 2);
+    applyCameraSensorSettings();
+    server.send(200, "text/plain", "OK");
   });
 
   server.on("/album", HTTP_GET, []() {
@@ -848,12 +1022,6 @@ void registerWebRoutes() {
     server.send(ok ? 200 : 409, "text/plain", ok ? "OK" : "BUSY");
   });
 
-  server.on("/next_filter", HTTP_POST, []() {
-    g_filterIdx = (g_filterIdx + 1) % FILTER_COUNT;
-    triggerLedFeedback(g_filterIdx + 1);
-    server.send(200, "text/plain", FILTERS[g_filterIdx].name);
-  });
-
   server.on("/next_photo", HTTP_POST, []() {
     bool ok = switchToNextAlbumPhoto();
     server.send(ok ? 200 : 409, "text/plain", ok ? "OK" : "BUSY_OR_EMPTY");
@@ -896,36 +1064,48 @@ void registerWebRoutes() {
     server.send(ok ? 200 : 500, "text/plain", ok ? "OK" : "ERR");
   });
 
-  server.on("/upload_e6", HTTP_POST, []() {
-    bool doRefresh = (server.arg("refresh") == "1");
-    if (doRefresh && g_state != STATE_READY) {
-      server.send(409, "text/plain", "冷卻或刷新中，請改按「只存進相簿」");
-      return;
+  // 串流接收 28,800B 成品圖寫入 PSRAM（0.1 秒完成，不佔內部 DRAM）
+  server.on(
+    "/upload_e6", HTTP_POST,
+    []() {
+      bool doRefresh = (server.arg("refresh") == "1");
+      if (!g_upOk || g_upOff != EPD_1IN54E_FRAME_BYTES) {
+        server.send(400, "text/plain", "檔案大小不符");
+        return;
+      }
+      if (doRefresh && g_state != STATE_READY) {
+        server.send(409, "text/plain", "冷卻或刷新中，請改按「存進相簿」");
+        return;
+      }
+      uint32_t id = savePhotoToAlbum(g_upTmpBuf, nullptr, 0);
+      if (id == 0) { server.send(500, "text/plain", "Save failed"); return; }
+      if (!g_epdActive) {
+        memcpy(g_e6Buf, g_upTmpBuf, EPD_1IN54E_FRAME_BYTES);
+        g_hasE6 = true;
+        g_photoSeq++;
+      }
+      if (doRefresh) {
+        g_displayedPhotoId = id;
+        scanAlbum();
+        startEpdRefresh();
+      }
+      server.send(200, "text/plain", "OK");
+    },
+    []() {
+      HTTPUpload& up = server.upload();
+      if (up.status == UPLOAD_FILE_START) {
+        g_upOff = 0;
+        g_upOk  = (g_upTmpBuf != nullptr);
+      } else if (up.status == UPLOAD_FILE_WRITE) {
+        if (g_upOk && (g_upOff + up.currentSize <= EPD_1IN54E_FRAME_BYTES)) {
+          memcpy(g_upTmpBuf + g_upOff, up.buf, up.currentSize);
+          g_upOff += up.currentSize;
+        } else {
+          g_upOk = false;
+        }
+      }
     }
-    String body = server.arg("plain");
-    if (body.length() != EPD_1IN54E_FRAME_BYTES) {
-      server.send(400, "text/plain", "Invalid size");
-      return;
-    }
-    const uint8_t* raw = (const uint8_t*)body.c_str();
-    uint32_t id = savePhotoToAlbum(raw, nullptr, 0);
-    if (id == 0) {
-      server.send(500, "text/plain", "Save failed");
-      return;
-    }
-    // 僅在非刷新期間更新預覽緩衝，避免與背景刷新衝突
-    if (!g_epdActive) {
-      memcpy(g_e6Buf, raw, EPD_1IN54E_FRAME_BYTES);
-      g_hasE6 = true;
-      g_photoSeq++;
-    }
-    if (doRefresh) {
-      g_displayedPhotoId = id;
-      scanAlbum();
-      startEpdRefresh();
-    }
-    server.send(200, "text/plain", "OK");
-  });
+  );
 }
 
 void setWifiEnabled(bool enable) {
@@ -947,7 +1127,7 @@ void setWifiEnabled(bool enable) {
 }
 
 // ============================================================
-// 10. 雙按鈕短按／長按狀態機
+// 9. 雙按鈕短按／長按狀態機
 // ============================================================
 struct ButtonTracker {
   uint8_t  pin;
@@ -997,15 +1177,15 @@ void pollButtons() {
 
   int e2 = pollOneButton(g_btn2);
   if (e2 == 1) {
-    g_filterIdx = (g_filterIdx + 1) % FILTER_COUNT;
-    triggerLedFeedback(g_filterIdx + 1);
+    g_modeIdx = (g_modeIdx + 1) % IMG_MODE_COUNT;
+    triggerLedFeedback(g_modeIdx + 1); // 閃 1~5 下提示場景模式
   } else if (e2 == 2) {
     setWifiEnabled(!g_wifiOn);
   }
 }
 
 // ============================================================
-// 11. 相機初始化、setup() 與 loop()
+// 10. 相機初始化、setup() 與 loop()
 // ============================================================
 bool initCamera() {
   camera_config_t config;
@@ -1036,17 +1216,11 @@ bool initCamera() {
 
   if (esp_camera_init(&config) != ESP_OK) return false;
 
+  applyCameraSensorSettings();
   sensor_t* s = esp_camera_sensor_get();
-  if (s) {
-    s->set_whitebal(s, 1);
-    s->set_awb_gain(s, 1);
-    s->set_exposure_ctrl(s, 1);
-    s->set_aec2(s, 1);
-    s->set_gain_ctrl(s, 1);
-    if (ROTATE_CAMERA_180) {
-      s->set_vflip(s, 1);
-      s->set_hmirror(s, 1);
-    }
+  if (s && ROTATE_CAMERA_180) {
+    s->set_vflip(s, 1);
+    s->set_hmirror(s, 1);
   }
   return true;
 }
@@ -1067,7 +1241,8 @@ void setup() {
 
   g_e6Buf    = (uint8_t*)ps_malloc(EPD_1IN54E_FRAME_BYTES);
   g_epdTxBuf = (uint8_t*)ps_malloc(EPD_1IN54E_FRAME_BYTES);
-  if (!g_e6Buf || !g_epdTxBuf) {
+  g_upTmpBuf = (uint8_t*)ps_malloc(EPD_1IN54E_FRAME_BYTES);
+  if (!g_e6Buf || !g_epdTxBuf || !g_upTmpBuf) {
     g_state = STATE_ERROR;
     return;
   }

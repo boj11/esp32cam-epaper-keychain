@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>原廠 V3.1 基底優化實驗室 (PC Lab)</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, "Microsoft JhengHei", sans-serif; background: #0e1117; color: #e6edf3; margin: 0; padding: 16px; }
+  h1 { font-size: 20px; margin: 0 0 12px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .layout { display: grid; grid-template-columns: 350px 1fr; gap: 16px; max-width: 1500px; margin: 0 auto; }
+  @media (max-width: 960px) { .layout { grid-template-columns: 1fr; } }
+  .panel { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 14px; }
+  .section-title { font-size: 13px; font-weight: bold; color: #79c0ff; margin: 12px 0 8px; }
+  .section-title:first-child { margin-top: 0; }
+  .dropzone { border: 2px dashed #3b4452; border-radius: 10px; padding: 12px; text-align: center; cursor: pointer; background: #0d1117; font-size: 13px; }
+  .dropzone:hover, .dropzone.drag { border-color: #2f81f7; background: #132033; }
+  .crop-wrap { width: 220px; height: 220px; margin: 10px auto; border: 2px solid #22c55e; border-radius: 8px; overflow: hidden; cursor: grab; background: #fff; user-select: none; }
+  .crop-wrap:active { cursor: grabbing; }
+  .crop-wrap canvas { width: 220px; height: 220px; display: block; }
+  .ctrl { margin: 8px 0; font-size: 12.5px; }
+  .ctrl-head { display: flex; justify-content: space-between; margin-bottom: 2px; color: #c9d1d9; }
+  .ctrl-head span.val { color: #58a6ff; font-family: monospace; font-weight: bold; }
+  input[type=range] { width: 100%; accent-color: #2f81f7; cursor: pointer; }
+  .btn-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+  button { border: none; border-radius: 8px; padding: 7px 10px; font-weight: bold; font-size: 12.5px; cursor: pointer; }
+  .b-blue { background: #2f81f7; color: #fff; }
+  .b-green { background: #238636; color: #fff; }
+  .b-gray { background: #30363d; color: #e6edf3; }
+  .b-amber { background: #d29922; color: #0d1117; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+  .card { background: #161b22; border: 1px solid #30363d; border-radius: 12px; padding: 12px; text-align: center; }
+  .card.base { border: 2px solid #f0883e; }
+  .card.rec { border: 2px solid #238636; }
+  .card h3 { margin: 0 0 4px; font-size: 14px; }
+  .card .sub { font-size: 11px; color: #8b949e; margin-bottom: 8px; min-height: 30px; }
+  .card canvas { width: 240px; height: 240px; border-radius: 6px; border: 1px solid #30363d; image-rendering: pixelated; background: #000; }
+  .real-size .card canvas { width: 112px; height: 112px; image-rendering: auto; }
+  .bar { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; background: #161b22; padding: 10px 14px; border-radius: 10px; border: 1px solid #30363d; font-size: 13px; }
+  .badge { background: #238636; color: #fff; padding: 2px 9px; border-radius: 999px; font-size: 11px; }
+  textarea { width: 100%; height: 68px; background: #0d1117; color: #7ee787; border: 1px solid #30363d; border-radius: 8px; padding: 8px; font-family: monospace; font-size: 11px; margin-top: 8px; }
+</style>
+</head>
+<body>
+  <h1>📷 原廠 V3.1 基底優化實驗室 <span class="badge">100% 保留 V3.1 自然色盤，只做正向無害優化</span></h1>
+
+  <div class="layout">
+    <div class="panel">
+      <div class="section-title">1. 載入照片 &amp; 拖曳縮放裁切</div>
+      <div id="dropzone" class="dropzone" onclick="document.getElementById('fileIn').click()">
+        📂 點擊選圖，或直接拖進照片
+      </div>
+      <input type="file" id="fileIn" accept="image/*" style="display:none">
+      <div class="crop-wrap" id="cropWrap" title="拖曳移動，滾輪縮放">
+        <canvas id="cropCanvas" width="240" height="240"></canvas>
+      </div>
+      <div class="ctrl">
+        <div class="ctrl-head"><span>裁切縮放</span><span class="val" id="vZoom">1.00x</span></div>
+        <input type="range" id="sZoom" min="0.5" max="3.0" step="0.02" value="1.0">
+      </div>
+      <div class="btn-row">
+        <button class="b-gray" onclick="resetCrop(false)">置中填滿</button>
+        <button class="b-gray" onclick="resetCrop(true)">完整留白邊</button>
+      </div>
+
+      <div class="section-title">2. V3.1 溫和微調（預設皆為純 V3.1 原值）</div>
+      <div class="ctrl">
+        <div class="ctrl-head"><span>抖動強度 (V3.1 預設 0.50；調低可減顆粒)</span><span class="val" id="vDith">0.50</span></div>
+        <input type="range" id="sDith" min="0.15" max="0.85" step="0.05" value="0.50">
+      </div>
+      <div class="ctrl">
+        <div class="ctrl-head"><span>對比度 (V3.1 預設 1.05)</span><span class="val" id="vContrast">1.05</span></div>
+        <input type="range" id="sContrast" min="0.85" max="1.40" step="0.02" value="1.05">
+      </div>
+      <div class="ctrl">
+        <div class="ctrl-head"><span>亮度曝光 (V3.1 預設 0)</span><span class="val" id="vBright">0</span></div>
+        <input type="range" id="sBright" min="-35" max="35" step="1" value="0">
+      </div>
+      <div class="ctrl">
+        <div class="ctrl-head"><span>飽和度 (V3.1 預設 1.00)</span><span class="val" id="vSat">1.00</span></div>
+        <input type="range" id="sSat" min="0.60" max="1.50" step="0.05" value="1.00">
+      </div>
+      <div class="ctrl">
+        <div class="ctrl-head"><span>色溫救黃燈 (負值去黃，預設 0)</span><span class="val" id="vTemp">0</span></div>
+        <input type="range" id="sTemp" min="-35" max="35" step="1" value="0">
+      </div>
+      <div class="ctrl">
+        <div class="ctrl-head"><span>微銳化強度 (0=關，1=柔和 1/12，2=中 1/8)</span><span class="val" id="vShp">0</span></div>
+        <input type="range" id="sShp" min="0" max="2" step="1" value="0">
+      </div>
+      <div class="ctrl">
+        <div class="ctrl-head"><span>V3.1 亮部防黑點 (0=關，越高白牆越乾淨)</span><span class="val" id="vCleanHi">0</span></div>
+        <input type="range" id="sCleanHi" min="0" max="35" step="1" value="0">
+      </div>
+
+      <div class="section-title">3. 預設切換 &amp; 匯出</div>
+      <div class="btn-row">
+        <button class="b-amber" onclick="resetV31()">↩️ 重置為純 V3.1</button>
+        <button class="b-blue" onclick="presetGentleClean()">✨ V3.1 溫和減顆粒</button>
+        <button class="b-green" onclick="copyConfig()">📋 複製參數給我</button>
+      </div>
+      <textarea id="exportBox" readonly placeholder="挑好哪張最好看（例如 B / C / D / F）並點複製參數貼給我！"></textarea>
+    </div>
+
+    <div id="resultRoot">
+      <div class="bar">
+        <b>📏 觀看大小：</b>
+        <label><input type="radio" name="viewSize" value="big" checked onchange="toggleSize()"> 放大檢視 (240px)</label>
+        <label><input type="radio" name="viewSize" value="real" onchange="toggleSize()"> <b>1.54 吋實物大小 (112px)</b></label>
+        <span style="color:#8b949e;margin-left:auto" id="statInfo">請先拖入一張照片</span>
+      </div>
+
+      <div class="grid">
+        <div class="card">
+          <h3>0. 微調後原圖</h3>
+          <div class="sub">僅套用上方亮度/對比/飽和/色溫微調</div>
+          <canvas id="cvPre" width="240" height="240"></canvas>
+        </div>
+
+        <div class="card base">
+          <h3>A. 純原廠 V3.1（固定基準，不動滑桿）</h3>
+          <div class="sub">永遠鎖死在原始 V3.1 (對比 1.05 / FS 0.50)，方便跟下面每一張直接 PK！</div>
+          <canvas id="cvV31" width="240" height="240"></canvas>
+        </div>
+
+        <div class="card rec">
+          <h3>B. V3.1 + 蛇形掃描 (Serpentine)</h3>
+          <div class="sub">跟 V3.1 色彩 100% 一致，只改左右交錯掃描消除斜向紋路</div>
+          <canvas id="cvSerp" width="240" height="240"></canvas>
+        </div>
+
+        <div class="card rec">
+          <h3>C. V3.1 + Sierra Lite 抖動 ⭐</h3>
+          <div class="sub">同 V3.1 色盤，換成 3 鄰居極簡誤差核，電子紙界公認比 FS 更乾淨無蚯蚓紋</div>
+          <canvas id="cvSierra" width="240" height="240"></canvas>
+        </div>
+
+        <div class="card rec">
+          <h3>D. V3.1 + Atkinson 抖動 ⭐</h3>
+          <div class="sub">同 V3.1 色盤，只傳 6/8 誤差，高光與人臉更清爽少雜點</div>
+          <canvas id="cvAtkinson" width="240" height="240"></canvas>
+        </div>
+
+        <div class="card">
+          <h3>E. V3.1 + Burkes 柔和擴散</h3>
+          <div class="sub">同 V3.1 色盤，誤差分散到 7 個鄰居，漸層過渡更柔順</div>
+          <canvas id="cvBurkes" width="240" height="240"></canvas>
+        </div>
+
+        <div class="card rec">
+          <h3>F. V3.1 蛇形 + 孤立雜點拔除 ⭐</h3>
+          <div class="sub">色彩 100% 維持 V3.1，只拔掉白牆/臉上「被 7 格亮色包圍的單顆暗點」</div>
+          <canvas id="cvDespeckle" width="240" height="240"></canvas>
+        </div>
+
+        <div class="card">
+          <h3>G. 經典黑白 (1-bit Atkinson)</h3>
+          <div class="sub">獨立全強度 1-bit Atkinson 灰階抖動，細膩保留中間灰階不死黑！</div>
+          <canvas id="cvMono" width="240" height="240"></canvas>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+// 100% 使用原廠 V3.1 實測色盤，完全不動！
+const PAL = [
+  [15,  15,  15],   // 0: Black
+  [245, 245, 240],  // 1: White
+  [225, 190, 35],   // 2: Yellow
+  [175, 35,  30],   // 3: Red
+  [35,  65,  150],  // 4: Blue
+  [45,  120, 55]    // 5: Green
+];
+
+const clamp255 = v => v < 0 ? 0 : (v > 255 ? 255 : v);
+
+function nearestV31(r, g, b, mono) {
+  if (mono) return (0.299 * r + 0.587 * g + 0.114 * b) >= 128 ? 1 : 0;
+  let best = 0, bd = 1e18;
+  for (let c = 0; c < 6; c++) {
+    const dr = r - PAL[c][0], dg = g - PAL[c][1], db = b - PAL[c][2];
+    const d = 2 * dr * dr + 4 * dg * dg + 3 * db * db;
+    if (d < bd) { bd = d; best = c; }
+  }
+  return best;
+}
+
+let srcImg = null;
+let cropX = 0, cropY = 0, cropZoom = 1.0, fitLetterbox = false;
+let dragging = false, dragSX = 0, dragSY = 0, dragOX = 0, dragOY = 0;
+
+function getP() {
+  return {
+    dith: +document.getElementById('sDith').value,
+    contrast: +document.getElementById('sContrast').value,
+    bright: +document.getElementById('sBright').value,
+    sat: +document.getElementById('sSat').value,
+    temp: +document.getElementById('sTemp').value,
+    shp: +document.getElementById('sShp').value,
+    cleanHi: +document.getElementById('sCleanHi').value
+  };
+}
+
+function updateLabels() {
+  const P = getP();
+  document.getElementById('vZoom').textContent = (+document.getElementById('sZoom').value).toFixed(2) + 'x';
+  document.getElementById('vDith').textContent = P.dith.toFixed(2);
+  document.getElementById('vContrast').textContent = P.contrast.toFixed(2);
+  document.getElementById('vBright').textContent = P.bright;
+  document.getElementById('vSat').textContent = P.sat.toFixed(2);
+  document.getElementById('vTemp').textContent = P.temp;
+  document.getElementById('vShp').textContent = P.shp === 0 ? '關' : (P.shp === 1 ? '柔和(1/12)' : '中(1/8)');
+  document.getElementById('vCleanHi').textContent = P.cleanHi;
+}
+
+function toggleSize() {
+  const real = document.querySelector('input[name="viewSize"]:checked').value === 'real';
+  document.getElementById('resultRoot').classList.toggle('real-size', real);
+}
+
+function drawCrop() {
+  const ctx = document.getElementById('cropCanvas').getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, 240, 240);
+  if (!srcImg) return;
+  const baseScale = fitLetterbox
+    ? Math.min(240 / srcImg.width, 240 / srcImg.height)
+    : Math.max(240 / srcImg.width, 240 / srcImg.height);
+  const s = baseScale * cropZoom;
+  const dw = srcImg.width * s, dh = srcImg.height * s;
+  ctx.drawImage(srcImg, (240 - dw) / 2 + cropX, (240 - dh) / 2 + cropY, dw, dh);
+}
+
+function resetCrop(lb) {
+  fitLetterbox = lb; cropX = 0; cropY = 0; cropZoom = 1.0;
+  document.getElementById('sZoom').value = '1.0';
+  updateLabels(); drawCrop(); renderAll();
+}
+
+function makeAdjustedRgb(rawRgba, P) {
+  const out = new Float32Array(57600 * 3);
+  for (let i = 0; i < 57600; i++) {
+    let r = rawRgba[i*4] + P.bright + P.temp;
+    let g = rawRgba[i*4+1] + P.bright + P.temp * 0.25;
+    let b = rawRgba[i*4+2] + P.bright - P.temp * 0.85;
+    const gray = 0.299 * r + 0.587 * g + 0.114 * b;
+    r = gray + (r - gray) * P.sat;
+    g = gray + (g - gray) * P.sat;
+    b = gray + (b - gray) * P.sat;
+    r = (r - 128) * P.contrast + 128;
+    g = (g - 128) * P.contrast + 128;
+    b = (b - 128) * P.contrast + 128;
+    // 亮部溫和提白（只在接近純白區起作用，不傷害中間調！）
+    if (P.cleanHi > 0) {
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const hiStart = 255 - P.cleanHi * 2;
+      if (lum > hiStart) {
+        const t = Math.min(1, (lum - hiStart) / Math.max(1, P.cleanHi * 1.4));
+        r = r + (248 - r) * t;
+        g = g + (248 - g) * t;
+        b = b + (245 - b) * t;
+      }
+    }
+    out[i*3] = clamp255(r);
+    out[i*3+1] = clamp255(g);
+    out[i*3+2] = clamp255(b);
+  }
+  if (P.shp > 0) {
+    const k = P.shp === 1 ? (1 / 12) : (1 / 8);
+    const cp = new Float32Array(out);
+    for (let y = 1; y < 239; y++) {
+      for (let x = 1; x < 239; x++) {
+        const p = (y * 240 + x) * 3;
+        for (let c = 0; c < 3; c++) {
+          const ctr = cp[p + c];
+          const nb = cp[p-3+c] + cp[p+3+c] + cp[p-720+c] + cp[p+720+c];
+          out[p + c] = clamp255(ctr + (ctr * 4 - nb) * k);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// 通用誤差擴散框架（100% 沿用 V3.1 色盤與距離公式）
+function runKernelDither(srcRgb, strength, kernel, serpentine, mono) {
+  const w = new Float32Array(srcRgb);
+  const out = new Uint8Array(57600);
+  for (let y = 0; y < 240; y++) {
+    const l2r = !serpentine || ((y & 1) === 0);
+    const dir = l2r ? 1 : -1;
+    for (let x = l2r ? 0 : 239; x !== (l2r ? 240 : -1); x += dir) {
+      const idx = y * 240 + x, p = idx * 3;
+      const r = clamp255(w[p]), g = clamp255(w[p+1]), b = clamp255(w[p+2]);
+      const best = nearestV31(r, g, b, mono);
+      out[idx] = best;
+      const er = (r - PAL[best][0]) * strength;
+      const eg = (g - PAL[best][1]) * strength;
+      const eb = (b - PAL[best][2]) * strength;
+      for (let k = 0; k < kernel.length; k++) {
+        const nx = x + kernel[k][0] * dir;
+        const ny = y + kernel[k][1];
+        if (nx >= 0 && nx < 240 && ny < 240) {
+          const ni = (ny * 240 + nx) * 3;
+          const f = kernel[k][2];
+          w[ni] += er * f; w[ni+1] += eg * f; w[ni+2] += eb * f;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+// F: 拔除孤立單顆髒點（只拔掉被 >=7 個亮色包圍的單顆暗/冷點，不改整體色調！）
+function despeckleIsolated(idxIn) {
+  const out = new Uint8Array(idxIn);
+  for (let y = 1; y < 239; y++) {
+    for (let x = 1; x < 239; x++) {
+      const pos = y * 240 + x;
+      const c = idxIn[pos];
+      // 只檢查孤立暗點/冷點 (黑0、藍4、綠5)
+      if (c !== 0 && c !== 4 && c !== 5) continue;
+      let brightCnt = 0, whiteCnt = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nc = idxIn[(y + dy) * 240 + (x + dx)];
+          if (nc === 1 || nc === 2) brightCnt++;
+          if (nc === 1) whiteCnt++;
+        }
+      }
+      if (brightCnt >= 7) {
+        out[pos] = (whiteCnt >= 4) ? 1 : 2;
+      }
+    }
+  }
+  return out;
+}
+
+const K_FS       = [[1,0,7/16], [-1,1,3/16], [0,1,5/16], [1,1,1/16]];
+const K_SIERRA   = [[1,0,2/4], [-1,1,1/4], [0,1,1/4]];
+const K_ATKINSON = [[1,0,1/8], [2,0,1/8], [-1,1,1/8], [0,1,1/8], [1,1,1/8], [0,2,1/8]];
+const K_BURKES   = [[1,0,8/32], [2,0,4/32], [-2,1,2/32], [-1,1,4/32], [0,1,8/32], [1,1,4/32], [2,1,2/32]];
+
+function drawIdx(idxBuf, id) {
+  const ctx = document.getElementById(id).getContext('2d');
+  const img = ctx.createImageData(240, 240);
+  for (let i = 0; i < 57600; i++) {
+    const c = PAL[idxBuf[i]];
+    img.data[i*4]=c[0]; img.data[i*4+1]=c[1]; img.data[i*4+2]=c[2]; img.data[i*4+3]=255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+function renderAll() {
+  if (!srcImg) return;
+  const t0 = performance.now();
+  const P = getP();
+  const rawRgba = document.getElementById('cropCanvas').getContext('2d').getImageData(0, 0, 240, 240).data;
+
+  // 固定基準 A：永遠是純原廠 V3.1
+  const v31Rgb = makeAdjustedRgb(rawRgba, { dith:0.5, contrast:1.05, bright:0, sat:1.0, temp:0, shp:0, cleanHi:0 });
+  drawIdx(runKernelDither(v31Rgb, 0.50, K_FS, false, false), 'cvV31');
+
+  // 使用者微調後的輸入
+  const adjRgb = makeAdjustedRgb(rawRgba, P);
+  const preCtx = document.getElementById('cvPre').getContext('2d');
+  const preImg = preCtx.createImageData(240, 240);
+  for (let i = 0; i < 57600; i++) {
+    preImg.data[i*4]=adjRgb[i*3]; preImg.data[i*4+1]=adjRgb[i*3+1]; preImg.data[i*4+2]=adjRgb[i*3+2]; preImg.data[i*4+3]=255;
+  }
+  preCtx.putImageData(preImg, 0, 0);
+
+  const serp = runKernelDither(adjRgb, P.dith, K_FS, true, false);
+  drawIdx(serp, 'cvSerp');
+  drawIdx(runKernelDither(adjRgb, P.dith, K_SIERRA, true, false), 'cvSierra');
+  drawIdx(runKernelDither(adjRgb, Math.min(1.0, P.dith * 1.35), K_ATKINSON, true, false), 'cvAtkinson');
+  drawIdx(runKernelDither(adjRgb, P.dith, K_BURKES, true, false), 'cvBurkes');
+  drawIdx(despeckleIsolated(serp), 'cvDespeckle');
+  // G: 獨立 1-bit 全強度 Atkinson 灰階（不受戶外暗調或低 dith 拖累！）
+  const monoRgb = makeAdjustedRgb(rawRgba, { dith:1.0, contrast:1.06, bright:5, sat:0, temp:0, shp:1, cleanHi:0 });
+  const monoOut = new Uint8Array(57600);
+  const mw = new Float32Array(57600);
+  for (let i = 0; i < 57600; i++) mw[i] = monoRgb[i*3];
+  for (let y = 0; y < 240; y++) {
+    const l2r = (y & 1) === 0, dir = l2r ? 1 : -1;
+    for (let x = l2r ? 0 : 239; x !== (l2r ? 240 : -1); x += dir) {
+      const idx = y * 240 + x, v = clamp255(mw[idx]);
+      const best = v >= 128 ? 1 : 0;
+      monoOut[idx] = best;
+      const err = (v - (best ? 255 : 0)) / 8;
+      const addM = (nx, ny) => { if (nx >= 0 && nx < 240 && ny < 240) mw[ny*240 + nx] += err; };
+      addM(x+dir, y); addM(x+2*dir, y); addM(x-dir, y+1); addM(x, y+1); addM(x+dir, y+1); addM(x, y+2);
+    }
+  }
+  drawIdx(monoOut, 'cvMono');
+
+  document.getElementById('statInfo').textContent = `全部 7 組完成 (${(performance.now() - t0).toFixed(0)} ms)`;
+}
+
+function resetV31() {
+  const s = (id, v) => document.getElementById(id).value = v;
+  s('sDith', 0.50); s('sContrast', 1.05); s('sBright', 0); s('sSat', 1.00);
+  s('sTemp', 0); s('sShp', 0); s('sCleanHi', 0);
+  updateLabels(); renderAll();
+}
+
+function presetGentleClean() {
+  const s = (id, v) => document.getElementById(id).value = v;
+  s('sDith', 0.35); s('sContrast', 1.08); s('sBright', 4); s('sSat', 1.05);
+  s('sTemp', -4); s('sShp', 1); s('sCleanHi', 14);
+  updateLabels(); renderAll();
+}
+
+function copyConfig() {
+  const txt = JSON.stringify(getP());
+  const box = document.getElementById('exportBox');
+  box.value = txt; box.select();
+  navigator.clipboard?.writeText(txt);
+  alert('已複製！貼回聊天室並告訴我你最喜歡哪張（例如 B / C / D / F），我直接幫你寫進 ESP32！');
+}
+
+function loadImageFile(file) {
+  const img = new Image();
+  img.onload = () => { srcImg = img; resetCrop(false); };
+  img.src = URL.createObjectURL(file);
+}
+
+const cw = document.getElementById('cropWrap');
+cw.addEventListener('mousedown', e => { dragging = true; dragSX = e.clientX; dragSY = e.clientY; dragOX = cropX; dragOY = cropY; });
+window.addEventListener('mousemove', e => { if (!dragging) return; cropX = dragOX + (e.clientX - dragSX); cropY = dragOY + (e.clientY - dragSY); drawCrop(); });
+window.addEventListener('mouseup', () => { if (dragging) { dragging = false; renderAll(); } });
+cw.addEventListener('wheel', e => {
+  e.preventDefault();
+  cropZoom = Math.max(0.5, Math.min(3.0, cropZoom * (e.deltaY < 0 ? 1.06 : 0.94)));
+  document.getElementById('sZoom').value = cropZoom.toFixed(2);
+  updateLabels(); drawCrop(); renderAll();
+}, { passive: false });
+
+document.getElementById('sZoom').oninput = () => { cropZoom = +document.getElementById('sZoom').value; updateLabels(); drawCrop(); renderAll(); };
+['sDith','sContrast','sBright','sSat','sTemp','sShp','sCleanHi'].forEach(id => {
+  document.getElementById(id).oninput = () => { updateLabels(); renderAll(); };
+});
+document.getElementById('fileIn').onchange = e => { if (e.target.files[0]) loadImageFile(e.target.files[0]); };
+
+const dz = document.getElementById('dropzone');
+dz.ondragover = e => { e.preventDefault(); dz.classList.add('drag'); };
+dz.ondragleave = () => dz.classList.remove('drag');
+dz.ondrop = e => { e.preventDefault(); dz.classList.remove('drag'); if (e.dataTransfer.files[0]) loadImageFile(e.dataTransfer.files[0]); };
+
+updateLabels();
+</script>
+</body>
+</html>
