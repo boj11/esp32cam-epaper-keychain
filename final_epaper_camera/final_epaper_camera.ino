@@ -23,6 +23,17 @@
  *     - 短按       ：🎨 切換 5 組場景模式（小紅燈閃 1~5 下提示）
  *     - 長按 1.5 秒：📶 開／關 Wi-Fi 網站（EPaper_Cam / 12345678 / http://192.168.4.1）
  *
+ * 【雙 LED 狀態分工（零新增零件！）】
+ *   🔴 紅燈 (IO33 背面)：
+ *     - 待機 (Wi-Fi 關) ：常亮（一眼確認已開機）
+ *     - Wi-Fi 開啟中    ：規律閃爍（每 0.5 秒閃一次）
+ *     - 拍照存檔成功    ：快閃 1 下
+ *     - 切換模式 1~5    ：快閃 1~5 下
+ *   ⚪ 微亮白燈 (IO4 正面閃光燈 PWM 1.6% 降亮，不刺眼且超省電)：
+ *     - 電子紙刷新中(32秒)：穩定慢閃（每 0.5 秒亮/滅，提醒勿斷電）
+ *     - 180 秒冷卻等待中 ：每 2 秒微閃 1 下（超省電，提醒尚不可刷圖但可連拍）
+ *     - 冷卻結束就緒     ：全滅
+ *
  * 【Arduino IDE 燒錄設定】
  *   Board            : AI Thinker ESP32-CAM
  *   Partition Scheme : Huge APP (3MB No OTA/1MB SPIFFS)
@@ -124,11 +135,13 @@ uint32_t g_ledBlinkNextMs = 0;
 bool     g_ledBlinkOn     = false;
 
 // ============================================================
-// 4. LED 與狀態輔助
+// 4. 雙 LED 狀態控制（🔴 IO33 紅燈 + ⚪ IO4 微亮白燈）與狀態輔助
 // ============================================================
+// 紅燈回饋：先暗 120ms 拉開間距，再清脆閃爍 times 次（常亮模式下也一眼看得清！）
 void triggerLedFeedback(int times) {
-  g_ledBlinkRemain = times * 2;
-  g_ledBlinkOn = true;
+  if (times <= 0) return;
+  g_ledBlinkRemain = times * 2 + 1; // 奇數＝先滅 1 拍，接續 亮/滅 × times
+  g_ledBlinkOn = false;
   g_ledBlinkNextMs = millis();
 }
 
@@ -153,48 +166,41 @@ uint32_t getCooldownRemainSec() {
 void updateStatusLed() {
   uint32_t now = millis();
 
+  // --- (A) 🔴 背面紅燈 (IO33, LOW=亮 / HIGH=滅)：負責開機常亮、Wi-Fi 閃爍、拍照／模式回饋 ---
   if (g_ledBlinkRemain > 0) {
     if (now >= g_ledBlinkNextMs) {
       digitalWrite(LED_RED_PIN, g_ledBlinkOn ? LOW : HIGH);
       g_ledBlinkOn = !g_ledBlinkOn;
       g_ledBlinkRemain--;
-      g_ledBlinkNextMs = now + 100;
+      g_ledBlinkNextMs = now + 110;
     }
-    return;
+  } else if (g_state == STATE_ERROR) {
+    uint32_t phase = now % 1000;
+    bool on = (phase < 100) || (phase >= 200 && phase < 300) || (phase >= 400 && phase < 500);
+    digitalWrite(LED_RED_PIN, on ? LOW : HIGH);
+  } else if (g_state == STATE_CAPTURE || g_state == STATE_PROCESSING) {
+    static uint32_t lastCapToggle = 0;
+    if (now - lastCapToggle >= 80) {
+      lastCapToggle = now;
+      digitalWrite(LED_RED_PIN, !digitalRead(LED_RED_PIN));
+    }
+  } else if (g_wifiOn) {
+    // Wi-Fi 開啟中：每 0.5 秒規律閃爍
+    digitalWrite(LED_RED_PIN, ((now % 1000) < 500) ? LOW : HIGH);
+  } else {
+    // Wi-Fi 關閉且正常運作（含待機／刷新中／冷卻中）：常亮
+    digitalWrite(LED_RED_PIN, LOW);
   }
 
-  static uint32_t lastToggle = 0;
-  switch (g_state) {
-    case STATE_READY:
-      if (g_wifiOn) {
-        uint32_t p = now % 1500;
-        bool on = (p < 150) || (p >= 250 && p < 400);
-        digitalWrite(LED_RED_PIN, on ? LOW : HIGH);
-      } else {
-        digitalWrite(LED_RED_PIN, LOW); // 常亮＝就緒
-      }
-      break;
-
-    case STATE_CAPTURE:
-    case STATE_PROCESSING:
-    case STATE_REFRESHING:
-      if (now - lastToggle >= 90) {
-        lastToggle = now;
-        digitalWrite(LED_RED_PIN, !digitalRead(LED_RED_PIN));
-      }
-      break;
-
-    case STATE_COOLDOWN: {
-      uint32_t phase = now % 2000;
-      digitalWrite(LED_RED_PIN, (phase < 180) ? LOW : HIGH);
-      break;
-    }
-
-    case STATE_ERROR: {
-      uint32_t phase = now % 1000;
-      bool on = (phase < 100) || (phase >= 200 && phase < 300) || (phase >= 400 && phase < 500);
-      digitalWrite(LED_RED_PIN, on ? LOW : HIGH);
-      break;
+  // --- (B) ⚪ 正面微亮白燈 (IO4, PWM 1.6% 亮度)：負責電子紙刷新中／冷卻等待 ---
+  // 注意：g_epdActive == true 期間由 epdRefreshTask 獨佔 IO4（傳輸完後於 32 秒顯影期間慢閃）
+  if (!g_epdActive) {
+    if (g_state == STATE_COOLDOWN) {
+      // 180 秒冷卻期間：每 2 秒微閃 1 下（120ms 亮 / 1880ms 滅，超省電！）
+      DEV_WhiteLed_Set((now % 2000) < 120);
+    } else {
+      // 待機就緒／拍照瞬間／錯誤狀態：全滅（拍照瞬間熄滅也避免白光干擾鏡頭！）
+      DEV_WhiteLed_Set(false);
     }
   }
 }
@@ -311,8 +317,6 @@ void preparePanelTxBuffer(const uint8_t* srcUpright, uint8_t* dstTx) {
 }
 
 void epdRefreshTask(void* pvParameters) {
-  g_epdActive = true;
-
   DEV_Module_Init();
   EPD_1IN54E_Init();
   EPD_1IN54E_Display(g_epdTxBuf);
@@ -320,9 +324,9 @@ void epdRefreshTask(void* pvParameters) {
   vTaskDelay(pdMS_TO_TICKS(2000));
   DEV_Module_Exit();
 
-  g_epdActive = false;
   g_cooldownUntilMs = millis() + REFRESH_INTERVAL_MS;
   g_state = STATE_COOLDOWN;
+  g_epdActive = false; // 最後才把 IO4 控制權交還給 loop() 的冷卻白燈
   vTaskDelete(NULL);
 }
 
@@ -331,11 +335,14 @@ bool startEpdRefresh() {
   if (g_state != STATE_READY) return false;
 
   preparePanelTxBuffer(g_e6Buf, g_epdTxBuf);
+  DEV_WhiteLed_ReleaseForSpi(); // 先在主執行緒歸還 IO4 給 SPI，零競態條件
+  g_epdActive = true;
   g_state = STATE_REFRESHING;
   BaseType_t ok = xTaskCreatePinnedToCore(
     epdRefreshTask, "epd_refresh", 4096, NULL, 1, NULL, 1
   );
   if (ok != pdPASS) {
+    g_epdActive = false;
     g_state = STATE_ERROR;
     return false;
   }
@@ -364,6 +371,7 @@ bool capturePhotoToAlbum(bool saveToAlbum) {
 
   CamState prevState = g_state;
   g_state = STATE_CAPTURE;
+  DEV_WhiteLed_Set(false); // 拍照瞬間確保正面微亮白燈熄滅，避免干擾測光
 
   // 丟棄 3 幀舊影格讓測光與白平衡穩定
   for (int i = 0; i < 3; i++) {

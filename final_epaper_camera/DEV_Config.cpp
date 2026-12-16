@@ -1,10 +1,49 @@
 #include "DEV_Config.h"
 
-void GPIO_Config(void)
+static bool s_whiteLedAttached = false;
+static bool s_whiteLedOn       = false;
+
+void DEV_WhiteLed_Set(bool on)
 {
-    // 先確保 IO4 (CLK/正面閃光燈) 為低電位，避免誤亮
+    if (on) {
+        if (!s_whiteLedAttached) {
+            ledcAttachChannel(LED_WHITE_PIN, LED_WHITE_LEDC_FREQ, LED_WHITE_LEDC_BITS, LED_WHITE_LEDC_CH);
+            s_whiteLedAttached = true;
+            s_whiteLedOn = false;
+        }
+        if (!s_whiteLedOn) {
+            ledcWrite(LED_WHITE_PIN, LED_WHITE_DIM_DUTY);
+            s_whiteLedOn = true;
+        }
+    } else {
+        if (s_whiteLedAttached) {
+            if (s_whiteLedOn) {
+                ledcWrite(LED_WHITE_PIN, 0);
+                s_whiteLedOn = false;
+            }
+        } else {
+            digitalWrite(LED_WHITE_PIN, LOW);
+            s_whiteLedOn = false;
+        }
+    }
+}
+
+void DEV_WhiteLed_ReleaseForSpi(void)
+{
+    if (s_whiteLedAttached) {
+        ledcWrite(LED_WHITE_PIN, 0);
+        ledcDetach(LED_WHITE_PIN);
+        s_whiteLedAttached = false;
+    }
+    s_whiteLedOn = false;
     pinMode(EPD_SCK_PIN, OUTPUT);
     digitalWrite(EPD_SCK_PIN, LOW);
+}
+
+void GPIO_Config(void)
+{
+    // 先解除白燈 PWM 並確保 IO4 (CLK/正面閃光燈) 歸還給 SPI 且為低電位
+    DEV_WhiteLed_ReleaseForSpi();
 
 #if EPD_BUSY_PIN >= 0
     pinMode(EPD_BUSY_PIN, INPUT);
@@ -77,7 +116,7 @@ void DEV_SPI_Write_nByte(UBYTE *pData, UDOUBLE len)
 void DEV_Module_Exit(void)
 {
     // 關閉所有輸出避免倒灌，並透過 PWR 徹底切斷電子紙模組電源 (0 耗電)
-    digitalWrite(EPD_SCK_PIN, LOW);
+    DEV_WhiteLed_ReleaseForSpi();
     digitalWrite(EPD_MOSI_PIN, LOW);
     digitalWrite(EPD_CS_PIN, LOW);
     digitalWrite(EPD_DC_PIN, LOW);
