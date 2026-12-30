@@ -130,19 +130,21 @@ std::vector<uint32_t> g_photoIds;
 uint32_t g_displayedPhotoId = 0;
 int      g_currentAlbumIdx  = -1;
 
-int      g_ledBlinkRemain = 0;
-uint32_t g_ledBlinkNextMs = 0;
-bool     g_ledBlinkOn     = false;
+int      g_ledBlinkRemain    = 0;
+uint32_t g_ledBlinkNextMs    = 0;
+bool     g_ledBlinkOn        = false;
+bool     g_ledFeedbackActive = false;
 
 // ============================================================
 // 4. 雙 LED 狀態控制（🔴 IO33 紅燈 + ⚪ IO4 微亮白燈）與狀態輔助
 // ============================================================
-// 紅燈回饋：先暗 120ms 拉開間距，再清脆閃爍 times 次（常亮模式下也一眼看得清！）
+// 紅燈回饋：先暗 120ms 拉開間距，再清脆閃爍 times 次並完整保留結尾暗拍（常亮模式下也一眼看得清！）
 void triggerLedFeedback(int times) {
   if (times <= 0) return;
   g_ledBlinkRemain = times * 2 + 1; // 奇數＝先滅 1 拍，接續 亮/滅 × times
   g_ledBlinkOn = false;
   g_ledBlinkNextMs = millis();
+  g_ledFeedbackActive = true;
 }
 
 const char* stateToStr(CamState s) {
@@ -167,12 +169,16 @@ void updateStatusLed() {
   uint32_t now = millis();
 
   // --- (A) 🔴 背面紅燈 (IO33, LOW=亮 / HIGH=滅)：負責開機常亮、Wi-Fi 閃爍、拍照／模式回饋 ---
-  if (g_ledBlinkRemain > 0) {
-    if (now >= g_ledBlinkNextMs) {
-      digitalWrite(LED_RED_PIN, g_ledBlinkOn ? LOW : HIGH);
-      g_ledBlinkOn = !g_ledBlinkOn;
-      g_ledBlinkRemain--;
-      g_ledBlinkNextMs = now + 110;
+  if (g_ledFeedbackActive) {
+    if ((int32_t)(now - g_ledBlinkNextMs) >= 0) {
+      if (g_ledBlinkRemain > 0) {
+        digitalWrite(LED_RED_PIN, g_ledBlinkOn ? LOW : HIGH);
+        g_ledBlinkOn = !g_ledBlinkOn;
+        g_ledBlinkRemain--;
+        g_ledBlinkNextMs = now + 120;
+      } else {
+        g_ledFeedbackActive = false; // 最後一拍「滅」完整走完 120ms 才回到常亮／Wi-Fi 閃爍
+      }
     }
   } else if (g_state == STATE_ERROR) {
     uint32_t phase = now % 1000;
@@ -423,7 +429,10 @@ bool capturePhotoToAlbum(bool saveToAlbum) {
 }
 
 bool switchToNextAlbumPhoto() {
-  if (g_state != STATE_READY) return false;
+  if (g_state != STATE_READY) {
+    triggerLedFeedback(3); // 冷卻中或忙碌：紅燈快閃 3 下提醒
+    return false;
+  }
   if (g_photoIds.empty()) {
     triggerLedFeedback(3);
     return false;
@@ -606,7 +615,7 @@ let camModeIdx = 0, upModeIdx = 0;
 let lastSeq = -1, lastAlbumSig = "", hwSynced = false;
 
 // 手機裁切狀態
-let upImg = null, cX = 0, cY = 0, cZoom = 1.0, cFit = false;
+let upImg = null, upObjUrl = null, cX = 0, cY = 0, cZoom = 1.0, cFit = false;
 let upPacked = null;
 let dragOn = false, dSX = 0, dSY = 0, dOX = 0, dOY = 0, pinchDist0 = 0, pinchZoom0 = 1;
 
@@ -879,7 +888,11 @@ async function loadAlbum() {
   }
 }
 
-async function post(url) { await fetch(url, { method: 'POST' }); pollStatus(); }
+async function post(url) {
+  const r = await fetch(url, { method: 'POST' });
+  if (r.status === 409) alert('電子紙刷新中或 180 秒冷卻中（或相簿為空），請稍候再試！');
+  pollStatus();
+}
 async function delPhoto(id) {
   if (!confirm(`確定刪除照片 #${id}？`)) return;
   await fetch(`/delete?id=${id}`, { method: 'POST' });
@@ -894,13 +907,15 @@ async function clearAll() {
 // 綁定手機觸控拖曳 + 雙指縮放 + 電腦滑鼠拖曳
 document.getElementById('fileIn').onchange = e => {
   const f = e.target.files[0]; if (!f) return;
+  if (upObjUrl) URL.revokeObjectURL(upObjUrl);
+  upObjUrl = URL.createObjectURL(f);
   const img = new Image();
   img.onload = () => {
     upImg = img;
     document.getElementById('cropEditor').style.display = 'block';
     resetCrop(false);
   };
-  img.src = URL.createObjectURL(f);
+  img.src = upObjUrl;
 };
 
 const cb = document.getElementById('cropBox');
